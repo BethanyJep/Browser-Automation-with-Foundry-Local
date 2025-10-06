@@ -23,10 +23,36 @@ A sophisticated Flask application that combines Foundry Local AI models with Pla
 - **Organized Storage**: Timestamped screenshots with unique session IDs
 
 ### **Intelligent Execution**
-- **Real-Time Planning**: AI generates 4-8 step plans tailored to each specific task
+- **Real-Time Planning**: AI generates 3-5 step plans tailored to each specific task
 - **Error Recovery**: Graceful handling of failures with continued execution
 - **Progressive Actions**: NAVIGATE, FILL, CLICK, PRESS, SCROLL, WAIT, EXTRACT, SCREENSHOT
 - **Success Verification**: AI validates task completion at each step
+
+## 🔧 Recent Improvements (Latest Update)
+
+### 🎯 **Enhanced AI Reliability**
+- **Improved Prompts**: More specific, constrained AI prompts for better decision making
+- **Lower Temperature**: Reduced randomness (0.1) for consistent, reliable actions
+- **Fallback Selectors**: Multiple CSS selector strategies for finding elements
+- **Smart URL Generation**: Task-specific starting URLs (DuckDuckGo for search, Wikipedia for info, etc.)
+
+### 🛡️ **Better Error Handling**
+- **Multiple Selector Attempts**: Tries common selectors if AI-generated ones fail
+- **Graceful Degradation**: Continues automation even if individual steps fail
+- **Extended Timeouts**: Longer waits for page loads and network activity (30s)
+- **Fallback Actions**: Uses Enter key if click actions fail
+
+### 🌐 **Reliable Website Strategy**
+- **Curated Site List**: Only uses proven reliable sites (DuckDuckGo, Wikipedia, Reddit, BBC)
+- **Smart Starting Points**: Automatically chooses best starting URL based on task type
+- **CAPTCHA Avoidance**: Prefers sites with minimal bot detection
+- **Robust Browser Config**: Optimized launch arguments for better compatibility
+
+### 📸 **Enhanced Screenshot System**
+- **Error Documentation**: Screenshots captured even when steps fail
+- **Better Organization**: Clearer naming with before/after/error states
+- **Session Tracking**: Unique IDs prevent screenshot conflicts
+- **Visual Debugging**: Complete automation trail for troubleshooting
 
 ## Architecture
 

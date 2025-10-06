@@ -8,3 +8,5 @@ static/screenshots/*.png
 *.png
 screenshots/
 **/screenshots/
+
+.webui_secret_key

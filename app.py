@@ -17,7 +17,7 @@ app = Flask(__name__)
 # Store instances of the manager and client for reuse
 manager = None
 client = None
-alias = "phi-4"  # Default model alias
+alias = "qwen2.5-1.5b"  # Default model alias
 
 def get_openai_client():
     """Initialize the OpenAI client if needed and return it."""

@@ -24,31 +24,43 @@ class Coordinator:
             user_goal: The user's high-level goal or request
             
         Returns:
-            Dictionary containing the goal, context, decision, and actions
+            Dictionary containing the goal, context, decision, actions, agent_flow, and logs for each step
         """
         print(f"🎯 **Coordinator:** Processing goal: {user_goal}")
         
+        logs = {}
+        
         # Step 1: Retrieve relevant context
         print("📚 **Step 1:** Retrieving context...")
+        retrieval_log = []
+        retrieval_log.append(f"Retrieving context for goal: {user_goal}")
         context = self.retrieval.run(user_goal)
-        print(f"Context: {context[:100]}...")
+        retrieval_log.append(f"Context: {context[:300]}")
+        logs['retrieval'] = retrieval_log
         
         # Step 2: Analyze and reason about the context
         print("🧠 **Step 2:** Analyzing and reasoning...")
+        reasoning_log = []
+        reasoning_log.append("Analyzing and reasoning about the context...")
         decision = self.reasoning.run(context, user_goal)
-        print(f"Decision: {decision[:100]}...")
+        reasoning_log.append(f"Decision: {decision[:300]}")
+        logs['reasoning'] = reasoning_log
         
         # Step 3: Create actionable execution plan
         print("⚡ **Step 3:** Creating execution plan...")
+        execution_log = []
+        execution_log.append("Creating execution plan...")
         actions = self.execution.run(decision)
-        print(f"Actions: {actions[:100]}...")
+        execution_log.append(f"Actions: {actions[:300]}")
+        logs['execution'] = execution_log
         
         result = {
             "goal": user_goal,
             "context": context,
             "decision": decision,
             "actions": actions,
-            "agent_flow": ["retrieval", "reasoning", "execution"]
+            "agent_flow": ["retrieval", "reasoning", "execution"],
+            "logs": logs
         }
         
         return result

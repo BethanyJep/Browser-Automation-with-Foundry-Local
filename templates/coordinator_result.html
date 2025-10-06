@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Coordinator Result</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 2em; }
+        .container { max-width: 800px; margin: auto; }
+        pre { background: #f4f4f4; padding: 1em; border-radius: 5px; }
+        a { display: inline-block; margin-top: 1em; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h1>Coordinator Result</h1>
+    <h3>Goal</h3>
+    <pre>{{ result.goal }}</pre>
+    <h3>Context</h3>
+    <pre>{{ result.context }}</pre>
+    <h3>Decision</h3>
+    <pre>{{ result.decision }}</pre>
+    <h3>Actions</h3>
+    <pre>{{ result.actions }}</pre>
+    <a href="/">&#8592; Back</a>
+</div>
+</body>
+</html>

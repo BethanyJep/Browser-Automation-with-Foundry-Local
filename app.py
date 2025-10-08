@@ -37,7 +37,7 @@ def get_openai_client():
 
 class BrowserAgent:
     """Encapsulates browser automation logic with planning, execution, and logging."""
-    def __init__(self, model_alias="qwen2.5-1.5b"):
+    def __init__(self, model_alias="phi-4"):  # Use same model as global for consistency
         self.manager = FoundryLocalManager(model_alias)
         self.client = openai.OpenAI(
             base_url=self.manager.endpoint,
@@ -46,30 +46,37 @@ class BrowserAgent:
         self.alias = model_alias
 
     async def plan(self, task):
-        steps = await generate_task_plan_with_ai(task)
-        plan_log = [f"Planned steps: {steps}"]
-        return steps, plan_log
+        # Generate complete plan with actions in one call for speed
+        steps_and_actions = await generate_complete_plan_with_actions(task)
+        plan_log = [f"Generated complete plan with actions: {len(steps_and_actions)} steps"]
+        return steps_and_actions, plan_log
 
-    async def execute(self, steps, task):
+    async def execute(self, steps_and_actions, task):
         logs = []
         screenshot_paths = []
         async with async_playwright() as p:
-            browser = await p.chromium.launch(headless=True)  # Speed: Use headless mode
+            browser = await p.chromium.launch(headless=True, args=['--no-sandbox', '--disable-dev-shm-usage'])  # Faster startup
             context = await browser.new_context(viewport={'width': 1280, 'height': 800})
             page = await context.new_page()
             session_id = str(uuid.uuid4())[:8]
-            for i, step in enumerate(steps, 1):
+            
+            # Execute pre-planned actions without additional AI calls
+            for i, step_action in enumerate(steps_and_actions, 1):
                 step_start_time = time.time()
-                logs.append(f"Step {i}: {step}")
-                await execute_ai_generated_step(step, page, session_id, screenshot_paths, task)
+                step_desc = step_action.get('step', f'Step {i}')
+                action = step_action.get('action', 'WAIT: 1')
+                logs.append(f"Step {i}: {step_desc} -> {action}")
+                
+                await execute_direct_action(action, page, session_id, screenshot_paths, step_desc)
+                
                 step_duration = time.time() - step_start_time
                 logs.append(f"Step {i} completed in {step_duration:.2f}s")
             await browser.close()
         return screenshot_paths, logs
 
     async def run(self, task):
-        steps, plan_log = await self.plan(task)
-        screenshot_paths, exec_logs = await self.execute(steps, task)
+        steps_and_actions, plan_log = await self.plan(task)
+        screenshot_paths, exec_logs = await self.execute(steps_and_actions, task)
         logs = {
             "planning": plan_log,
             "execution": exec_logs
@@ -167,6 +174,64 @@ try:
         print("[WARNING] Playwright browsers not installed. Run 'playwright install' in your environment.")
 except ImportError:
     print("[WARNING] Playwright not installed. Run 'pip install playwright' and 'playwright install'.")
+
+async def generate_complete_plan_with_actions(task):
+    """Generate a complete plan with actions in one AI call for speed."""
+    client = get_openai_client()
+    
+    planning_prompt = f"""
+    You are an expert web automation specialist. Create a complete plan with specific actions for this task:
+
+    Task: "{task}"
+
+    Return a JSON array where each step has both description and action. Format:
+    [
+        {{"step": "Navigate to DuckDuckGo", "action": "NAVIGATE: https://duckduckgo.com"}},
+        {{"step": "Enter search term", "action": "FILL: input[name='q'] | your search term"}},
+        {{"step": "Submit search", "action": "PRESS: Enter"}},
+        {{"step": "Click first result", "action": "CLICK: [data-testid='result-title-a']"}}
+    ]
+
+    Action types: NAVIGATE: [URL], FILL: [selector] | [text], CLICK: [selector], PRESS: [key], SCROLL: [direction], WAIT: [seconds]
+    Use robust selectors: prefer IDs, data-testid, name attributes over classes.
+    Keep it to 3-6 steps maximum for speed.
+    """
+
+    try:
+        response = client.chat.completions.create(
+            model=manager.get_model_info(alias).id,
+            max_tokens=800,
+            messages=[{"role": "user", "content": planning_prompt}]
+        )
+        
+        plan_text = response.choices[0].message.content.strip()
+        
+        # Try to parse as JSON
+        import json
+        try:
+            # Extract JSON from response if wrapped in markdown
+            if '```json' in plan_text:
+                plan_text = plan_text.split('```json')[1].split('```')[0].strip()
+            elif '```' in plan_text:
+                plan_text = plan_text.split('```')[1].strip()
+            
+            steps_and_actions = json.loads(plan_text)
+            return steps_and_actions
+        except json.JSONDecodeError:
+            print("Failed to parse JSON, falling back to simple parsing")
+            # Fallback to simple steps
+            return [
+                {"step": f"Navigate to relevant site for: {task}", "action": "NAVIGATE: https://duckduckgo.com"},
+                {"step": "Wait for page load", "action": "WAIT: 2"},
+                {"step": "Complete the task", "action": "SCREENSHOT:"}
+            ]
+        
+    except Exception as e:
+        print(f"❌ AI planning failed: {e}")
+        return [
+            {"step": f"Navigate for: {task}", "action": "NAVIGATE: https://duckduckgo.com"},
+            {"step": "Wait and capture", "action": "WAIT: 2"}
+        ]
 
 async def generate_task_plan_with_ai(task):
     """Use AI to analyze the task and create a step-by-step plan."""
@@ -283,6 +348,64 @@ async def generate_step_action_with_ai(step_description, current_url, task, page
 def plan_task_steps(task):
     """Legacy function - now just returns a placeholder. Real planning happens in async version."""
     return [f"AI will analyze and plan steps for: {task}"]
+
+async def execute_direct_action(action, page, session_id, screenshot_paths, step_description):
+    """Execute a pre-planned action directly without additional AI calls."""
+    print(f"🔄 EXECUTING: {step_description} -> {action}")
+    
+    # Take screenshots only for navigation and final steps
+    if "navigate" in step_description.lower() or len(screenshot_paths) == 0:
+        timestamp = int(time.time())
+        screenshot_path = f"screenshots/screenshot_{session_id}_{timestamp}_{len(screenshot_paths)}.png"
+        try:
+            await page.screenshot(path=os.path.join("static", screenshot_path))
+            screenshot_paths.append(screenshot_path)
+        except:
+            pass
+    
+    # Execute the action directly
+    try:
+        if action.startswith("NAVIGATE:"):
+            url = action.split("NAVIGATE:", 1)[1].strip()
+            await page.goto(url, wait_until='domcontentloaded')  # Faster than networkidle
+            
+        elif action.startswith("FILL:"):
+            parts = action.split("FILL:", 1)[1].strip().split("|")
+            if len(parts) >= 2:
+                selector = parts[0].strip()
+                text = parts[1].strip()
+                await page.fill(selector, text)
+            
+        elif action.startswith("CLICK:"):
+            selector = action.split("CLICK:", 1)[1].strip()
+            await page.click(selector, timeout=3000)
+            
+        elif action.startswith("PRESS:"):
+            key = action.split("PRESS:", 1)[1].strip()
+            await page.keyboard.press(key)
+            
+        elif action.startswith("SCROLL:"):
+            direction = action.split("SCROLL:", 1)[1].strip().lower()
+            if direction == "down":
+                await page.evaluate("window.scrollBy(0, window.innerHeight)")
+            elif direction == "up":
+                await page.evaluate("window.scrollBy(0, -window.innerHeight)")
+                
+        elif action.startswith("WAIT:"):
+            seconds = int(action.split("WAIT:", 1)[1].strip())
+            await page.wait_for_timeout(seconds * 1000)
+            
+        elif action.startswith("SCREENSHOT:"):
+            timestamp = int(time.time())
+            screenshot_path = f"screenshots/screenshot_{session_id}_{timestamp}_{len(screenshot_paths)}.png"
+            await page.screenshot(path=os.path.join("static", screenshot_path))
+            screenshot_paths.append(screenshot_path)
+            
+    except Exception as e:
+        print(f"❌ Action failed: {e}")
+        await page.wait_for_timeout(500)  # Minimal wait on failure
+    
+    print(f"✅ COMPLETED: {step_description}")
 
 async def execute_ai_generated_step(step_description, page, session_id, screenshot_paths, task):
     """Execute a step using AI-generated actions."""

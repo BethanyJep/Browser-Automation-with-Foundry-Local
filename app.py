@@ -8,6 +8,7 @@ import openai
 from foundry_local import FoundryLocalManager
 from playwright.async_api import async_playwright
 from pathlib import Path
+import subprocess
 
 # Create static directory for screenshots if it doesn't exist
 Path("static/screenshots").mkdir(parents=True, exist_ok=True)
@@ -17,7 +18,7 @@ app = Flask(__name__)
 # Store instances of the manager and client for reuse
 manager = None
 client = None
-alias = "qwen2.5-1.5b"  # Default model alias
+alias = "phi-4"  # Default model alias
 
 def get_openai_client():
     """Initialize the OpenAI client if needed and return it."""
@@ -33,6 +34,47 @@ def get_openai_client():
         )
     
     return client
+
+class BrowserAgent:
+    """Encapsulates browser automation logic with planning, execution, and logging."""
+    def __init__(self, model_alias="qwen2.5-1.5b"):
+        self.manager = FoundryLocalManager(model_alias)
+        self.client = openai.OpenAI(
+            base_url=self.manager.endpoint,
+            api_key=self.manager.api_key
+        )
+        self.alias = model_alias
+
+    async def plan(self, task):
+        steps = await generate_task_plan_with_ai(task)
+        plan_log = [f"Planned steps: {steps}"]
+        return steps, plan_log
+
+    async def execute(self, steps, task):
+        logs = []
+        screenshot_paths = []
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)  # Speed: Use headless mode
+            context = await browser.new_context(viewport={'width': 1280, 'height': 800})
+            page = await context.new_page()
+            session_id = str(uuid.uuid4())[:8]
+            for i, step in enumerate(steps, 1):
+                step_start_time = time.time()
+                logs.append(f"Step {i}: {step}")
+                await execute_ai_generated_step(step, page, session_id, screenshot_paths, task)
+                step_duration = time.time() - step_start_time
+                logs.append(f"Step {i} completed in {step_duration:.2f}s")
+            await browser.close()
+        return screenshot_paths, logs
+
+    async def run(self, task):
+        steps, plan_log = await self.plan(task)
+        screenshot_paths, exec_logs = await self.execute(steps, task)
+        logs = {
+            "planning": plan_log,
+            "execution": exec_logs
+        }
+        return screenshot_paths, logs
 
 @app.route('/')
 def index():
@@ -79,28 +121,25 @@ def generate():
 
 @app.route('/automate', methods=['POST'])
 def automate():
-    """Run browser automation task and return screenshots."""
+    """Run browser automation task and return screenshots and logs."""
+    # Responsible AI transparency note
+    print("[Responsible AI] Autonomous browser actions are being performed. Review transparency and responsible AI considerations: https://learn.microsoft.com/en-us/azure/ai-foundry/responsible-ai/agents/transparency-note#considerations-when-choosing-a-use-case")
     data = request.json
     browser_task = data.get('browserTask', '')
-    
     if not browser_task:
         return jsonify({"error": "No browser task provided"}), 400
-        
     try:
-        # Run browser automation asynchronously
+        agent = BrowserAgent()
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
-        screenshot_paths = loop.run_until_complete(run_browser_automation(browser_task))
+        screenshot_paths, logs = loop.run_until_complete(agent.run(browser_task))
     except Exception as e:
         return jsonify({"error": f"Browser automation failed: {str(e)}"}), 500
-        
     # Prepare screenshot data for response
     screenshot_data = []
     for i, path in enumerate(screenshot_paths):
         with open(os.path.join("static", path), "rb") as f:
             img_data = base64.b64encode(f.read()).decode('utf-8')
-            
-            # Add descriptive metadata based on screenshot position
             description = ""
             if i == 0:
                 description = "Initial page view"
@@ -108,17 +147,26 @@ def automate():
                 description = "Final result"
             else:
                 description = f"Step {i+1}"
-                
             screenshot_data.append({
                 "path": path,
                 "data": img_data,
                 "description": description
             })
-    
     return jsonify({
         "message": f"Completed browser task: {browser_task}",
-        "screenshots": screenshot_data
+        "screenshots": screenshot_data,
+        "logs": logs
     })
+
+# Playwright install check
+try:
+    import playwright
+    # Check if browsers are installed
+    result = subprocess.run(["playwright", "install", "--check"], capture_output=True)
+    if result.returncode != 0:
+        print("[WARNING] Playwright browsers not installed. Run 'playwright install' in your environment.")
+except ImportError:
+    print("[WARNING] Playwright not installed. Run 'pip install playwright' and 'playwright install'.")
 
 async def generate_task_plan_with_ai(task):
     """Use AI to analyze the task and create a step-by-step plan."""
@@ -186,22 +234,22 @@ async def generate_step_action_with_ai(step_description, current_url, task, page
     try:
         page_title = await page.title()
         visible_text = await page.inner_text('body')
-        # Limit text to avoid token limits
-        visible_text = visible_text[:1000] + "..." if len(visible_text) > 1000 else visible_text
+        # Limit text to avoid token limits (reduced for speed)
+        visible_text = visible_text[:600] + "..." if len(visible_text) > 600 else visible_text
     except:
         page_title = "Unknown"
         visible_text = "Unable to read page content"
     
     action_prompt = f"""
-        You are a web automation specialist. Given the current context, determine the specific browser action needed for this step.
+        You are a web automation specialist. Given the current context, determine the most reliable browser action for this step.
 
         Original Task: "{task}"
         Current Step: "{step_description}"
         Current URL: {current_url}
         Page Title: {page_title}
-        Visible Page Content: {visible_text[:500]}...
+        Visible Page Content: {visible_text[:300]}...
 
-        Respond with ONE of these action types followed by the specific details:
+        Respond with ONE of these action types followed by the specific details. Prefer robust selectors and avoid ambiguous actions:
 
         NAVIGATE: [URL] - Navigate to a specific URL
         FILL: [selector] | [text] - Fill an input field (use CSS selector)
@@ -212,8 +260,8 @@ async def generate_step_action_with_ai(step_description, current_url, task, page
         EXTRACT: [selector] - Extract text from an element
         SCREENSHOT: - Take a screenshot
 
-        Choose the most appropriate action for this step. Be specific with selectors.
-        If unsure about selectors, use common ones like: input[name="q"], button[type="submit"], .search-button, #search, etc.
+        For selectors, prefer: id attributes > data-testid > name attributes > class names > text content.
+        Use robust selectors like: #search-input, input[type="search"], button[type="submit"], a[href*="login"].
 
         Respond with ONLY the action line, nothing else.
         """
@@ -240,14 +288,15 @@ async def execute_ai_generated_step(step_description, page, session_id, screensh
     """Execute a step using AI-generated actions."""
     print(f"🔄 STEP: {step_description}")
     
-    # Take a screenshot before the step
-    timestamp = int(time.time())
-    screenshot_path = f"screenshots/screenshot_{session_id}_{timestamp}_before_{len(screenshot_paths)}.png"
-    try:
-        await page.screenshot(path=os.path.join("static", screenshot_path))
-        screenshot_paths.append(screenshot_path)
-    except:
-        pass
+    # Take a screenshot only for key steps (reduce frequency for speed)
+    if len(screenshot_paths) % 2 == 0 or "navigate" in step_description.lower():
+        timestamp = int(time.time())
+        screenshot_path = f"screenshots/screenshot_{session_id}_{timestamp}_before_{len(screenshot_paths)}.png"
+        try:
+            await page.screenshot(path=os.path.join("static", screenshot_path))
+            screenshot_paths.append(screenshot_path)
+        except:
+            pass
     
     # Get AI-generated action for this step
     current_url = page.url
@@ -266,12 +315,46 @@ async def execute_ai_generated_step(step_description, page, session_id, screensh
             if len(parts) >= 2:
                 selector = parts[0].strip()
                 text = parts[1].strip()
-                await page.fill(selector, text)
+                try:
+                    await page.fill(selector, text)
+                except Exception as e:
+                    # Try alternative input selectors
+                    print(f"⚠️ Fill failed, trying alternatives: {e}")
+                    alternative_selectors = [
+                        f"input[name*='{text.lower()}']",
+                        f"input[placeholder*='{text.lower()}']",
+                        "input[type='text']",
+                        "input[type='search']"
+                    ]
+                    for alt_selector in alternative_selectors:
+                        try:
+                            await page.fill(alt_selector, text)
+                            print(f"✅ Alternative fill selector worked: {alt_selector}")
+                            break
+                        except:
+                            continue
             
         elif action_line.startswith("CLICK:"):
             selector = action_line.split("CLICK:", 1)[1].strip()
-            await page.click(selector, timeout=10000)
-            await page.wait_for_load_state('networkidle')
+            try:
+                await page.click(selector, timeout=5000)
+                await page.wait_for_load_state('networkidle', timeout=3000)
+            except Exception as e:
+                # Try alternative selectors for better accuracy
+                print(f"⚠️ Primary click failed, trying alternatives: {e}")
+                alternative_selectors = [
+                    selector.replace("'", '"'),  # Try different quote style
+                    f"button:has-text('{selector.split(':')[-1]}')" if ':' in selector else selector,
+                    f"a:has-text('{selector.split(':')[-1]}')" if ':' in selector else selector
+                ]
+                for alt_selector in alternative_selectors:
+                    try:
+                        await page.click(alt_selector, timeout=3000)
+                        print(f"✅ Alternative selector worked: {alt_selector}")
+                        break
+                    except:
+                        continue
+                await page.wait_for_load_state('networkidle', timeout=3000)
             
         elif action_line.startswith("PRESS:"):
             key = action_line.split("PRESS:", 1)[1].strip()
@@ -307,75 +390,26 @@ async def execute_ai_generated_step(step_description, page, session_id, screensh
             
     except Exception as e:
         print(f"❌ Action failed: {e}")
-        await page.wait_for_timeout(2000)  # Wait and continue
+        await page.wait_for_timeout(1000)  # Reduced wait time for speed
     
     # Check for CAPTCHA after action
     captcha_handled = await detect_and_handle_captcha(page, session_id, screenshot_paths)
     if captcha_handled:
         return True  # Signal that CAPTCHA was handled
     
-    # Take a screenshot after the step
-    await page.wait_for_timeout(2000)
-    timestamp = int(time.time())
-    screenshot_path = f"screenshots/screenshot_{session_id}_{timestamp}_after_{len(screenshot_paths)}.png"
-    try:
-        await page.screenshot(path=os.path.join("static", screenshot_path))
-        screenshot_paths.append(screenshot_path)
-    except:
-        pass
+    # Take a screenshot after key steps only
+    if "navigate" in step_description.lower() or "click" in step_description.lower():
+        await page.wait_for_timeout(1000)  # Reduced wait time
+        timestamp = int(time.time())
+        screenshot_path = f"screenshots/screenshot_{session_id}_{timestamp}_after_{len(screenshot_paths)}.png"
+        try:
+            await page.screenshot(path=os.path.join("static", screenshot_path))
+            screenshot_paths.append(screenshot_path)
+        except:
+            pass
     
     print(f"✅ COMPLETED: {step_description}")
     return False  # No CAPTCHA handled
-
-async def run_browser_automation(task):
-    """Run browser automation task with AI-generated step-by-step planning and return paths to screenshots."""
-    screenshot_paths = []
-    
-    # Generate AI plan for the task
-    print(f"🧠 AI is analyzing the task: {task}")
-    steps = await generate_task_plan_with_ai(task)
-    
-    print(f"📋 AI GENERATED TASK PLAN:")
-    for i, step in enumerate(steps, 1):
-        print(f"   {i}. {step}")
-    print()
-    
-    async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=False)
-        context = await browser.new_context(viewport={'width': 1280, 'height': 800})
-        page = await context.new_page()
-        
-        # Generate a unique ID for this session's screenshots
-        session_id = str(uuid.uuid4())[:8]
-        
-        try:
-            # Parse the task to understand what the user wants
-            task_lower = task.lower()
-            
-            # Execute each AI-generated step
-            for i, step in enumerate(steps, 1):
-                print(f"\n🎯 Executing Step {i}/{len(steps)}")
-                
-                captcha_handled = await execute_ai_generated_step(
-                    step, page, session_id, screenshot_paths, task
-                )
-                
-                if captcha_handled:
-                    print("🛡️ CAPTCHA detected and handled, stopping current task flow")
-                    break
-                
-                # Small delay between steps for stability
-                await page.wait_for_timeout(1000)
-            
-            print("🎯 TASK COMPLETED SUCCESSFULLY!")
-            print(f"📸 Total screenshots taken: {len(screenshot_paths)}")
-            
-        except Exception as e:
-            print(f"❌ Error during browser automation: {str(e)}")
-        finally:
-            await browser.close()
-    
-    return screenshot_paths
 
 async def detect_and_handle_captcha(page, session_id, screenshot_paths):
     """Detect CAPTCHA and navigate to another URL or handle it."""
